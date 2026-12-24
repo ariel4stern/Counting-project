@@ -1,0 +1,12 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+*.db
+*.db-wal
+*.db-shm
+backups/
+.pytest_cache/
+*.db.initialized
+*.sqlite.initialized
+*.sqlite3.initialized

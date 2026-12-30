@@ -46,9 +46,24 @@ const storeNumberOptions = (numbers, selected = '') => numbers.map(number =>
 const existingStoreOptions = (stores, selected = []) => {
     const selectedNumbers = new Set(selected.map(String));
     return stores.map(store =>
-        `<label class="multi-item"><input type="checkbox" class="lStore" value="${escapeHtml(store.stores_numbers)}" ${selectedNumbers.has(String(store.stores_numbers)) ? 'checked' : ''}>
-            <span>${escapeHtml(store.stores_numbers)} - ${escapeHtml(store.stores_names)}</span></label>`).join('');
+        `<div class="multi-item line-store-row"><label class="line-store-choice">
+            <input type="checkbox" class="lStore" value="${escapeHtml(store.stores_numbers)}" ${selectedNumbers.has(String(store.stores_numbers)) ? 'checked' : ''}>
+            <span>${escapeHtml(store.stores_numbers)} - ${escapeHtml(store.stores_names)}</span></label>
+            <button type="button" class="priority-toggle line-priority-toggle" data-priority="2"
+                aria-label="עדיפות 2 לחנות ${escapeHtml(store.stores_numbers)}" title="לחץ להחלפת העדיפות">2</button></div>`).join('');
 };
+
+const priorityToggleHtml = id => `<button type="button" id="${id}" class="priority-toggle" data-priority="2"
+    aria-label="עדיפות 2" title="לחץ להחלפת העדיפות">2</button>`;
+
+function bindPriorityToggle(button) {
+    button.onclick = () => {
+        const priority = button.dataset.priority === '2' ? '1' : '2';
+        button.dataset.priority = priority;
+        button.textContent = priority;
+        button.setAttribute('aria-label', `עדיפות ${priority}`);
+    };
+}
 
 async function loadStoreOptions(day = '') {
     const query = day ? '?day=' + encodeURIComponent(day) : '';
@@ -557,7 +572,7 @@ function viewExcel(host) {
 
 async function viewUpdateCount(host) {
     host.innerHTML = panel(`<h3>עדכון כמות חנות</h3>
-        ${hintBox('בחר חנות מהספירה של היום ומלא את הכמות החדשה של קרטונים ו/או שקים (או הערה). אחרי העדכון טבלאות הבסיס מתרעננות, ואז אפשר ללחוץ על "חלוקה סחורה לנהגים מחדש".')}
+        ${hintBox('בחר חנות מהספירה של היום ומלא את הכמות החדשה של קרטונים ו/או שקים (או הערה). ערכי ברירת המחדל באפור הם לתצוגה בלבד; שדה שלא מולא נשלח כ-None ולא מקבל אוטומטית את הערך המוצג. אחרי העדכון טבלאות הבסיס מתרעננות, ואז אפשר ללחוץ על "חלוקה סחורה לנהגים מחדש".')}
         ${msgBox()}<div id="ucBody"><span class="spinner"></span> טוען...</div>`);
     const r = await api('/api/admin/counting');
     if (!r.ok || !r.rows.length) {
@@ -568,12 +583,26 @@ async function viewUpdateCount(host) {
     $('ucBody').innerHTML = `
         <div class="form-grid">
             <div class="field"><label>חנות</label><select id="ucStore"><option value="">בחר חנות...</option>
-                ${r.rows.map(s => `<option value="${s.store_number}">${s.store_number} - ${escapeHtml(s.store_name)} (קרטונים ${s.cartoons_count}, שקים ${s.bags_count})</option>`).join('')}</select></div>
+                ${r.rows.map(s => `<option value="${s.store_number}"
+                    data-default-cartoons="${escapeHtml(s.default_cartoons_count ?? '')}"
+                    data-default-bags="${escapeHtml(s.default_bags_count ?? '')}"
+                    data-default-note="${escapeHtml(s.default_note ?? '')}">${s.store_number} - ${escapeHtml(s.store_name)} (קרטונים ${s.cartoons_count}, שקים ${s.bags_count})</option>`).join('')}</select></div>
             <div class="field"><label>כמות קרטונים חדשה</label><input id="ucC" inputmode="numeric" placeholder="מספר שלם"></div>
             <div class="field"><label>כמות שקים חדשה</label><input id="ucB" inputmode="numeric" placeholder="מספר שלם"></div>
             <div class="field"><label>הערה</label><input id="ucN" placeholder="לא חובה"></div>
         </div>
         <div class="row-buttons"><button id="ucBtn">אשר עדכון</button></div>`;
+    const defaultPlaceholder = value => value === '' ? 'אין נתון' : value;
+    const updatePlaceholders = () => {
+        const option = $('ucStore').selectedOptions[0];
+        $('ucC').placeholder = option.value ? defaultPlaceholder(option.dataset.defaultCartoons) : 'מספר שלם';
+        $('ucB').placeholder = option.value ? defaultPlaceholder(option.dataset.defaultBags) : 'מספר שלם';
+        $('ucN').placeholder = option.value ? defaultPlaceholder(option.dataset.defaultNote) : 'לא חובה';
+    };
+    $('ucStore').onchange = () => {
+        ['ucC', 'ucB', 'ucN'].forEach(id => { $(id).value = ''; });
+        updatePlaceholders();
+    };
     bindValidation($('ucBody'), $('ucBtn'), () => {
         const c = val('ucC'), b = val('ucB'), n = val('ucN');
         return val('ucStore') !== '' && (c || b || n) && (c === '' || isInt(c)) && (b === '' || isInt(b));
@@ -905,9 +934,11 @@ function wizardStore(host) {
                 <div class="form-grid">
                     <div class="field"><label>יום</label><select id="dDay"><option value="">בחר יום...</option>${dayOptions()}</select></div>
                     <div class="field"><label>מספר חנות</label><input id="dNum" inputmode="numeric" value="${wz.ctx.store_number}"></div>
+                    <div class="field"><label>עדיפות (2 רגילה, 1 גבוהה)</label>${priorityToggleHtml('dPriority')}</div>
                 </div>
                 ${wizardActions('<button id="dNext" class="wizard-next">אשר סופית והמשך לצעד הבא</button>',
                     '<button id="dMore" class="wizard-stay">אשר סופית והכנס חנות לעוד יום</button>')}`;
+            bindPriorityToggle($('dPriority'));
             const validationError = () => {
                 if (!val('dDay')) return 'יש לבחור יום חלוקה.';
                 if (!isInt(val('dNum'))) return 'יש להזין מספר חנות תקין.';
@@ -915,7 +946,8 @@ function wizardStore(host) {
             };
             const complete = () => validationError() === '';
             const submit = async () => {
-                const r = await api('/api/admin/db/delivery-day', 'POST', {day: val('dDay'), store_number: val('dNum')});
+                const r = await api('/api/admin/db/delivery-day', 'POST', {
+                    day: val('dDay'), store_number: val('dNum'), priority_number: $('dPriority').dataset.priority});
                 if (r.ok) wz.track(r);
                 return r;
             };
@@ -925,6 +957,9 @@ function wizardStore(host) {
                 if (r.ok) {
                     $('dDay').value = '';
                     $('dNum').value = wz.ctx.store_number;
+                    $('dPriority').dataset.priority = '2';
+                    $('dPriority').textContent = '2';
+                    $('dPriority').setAttribute('aria-label', 'עדיפות 2');
                 }
             });
             wz.forward(body, $('dNext'), complete, async () => {
@@ -989,13 +1024,14 @@ function wizardLine(host) {
             const storeOptions = await loadStoreOptions();
             if (body !== $('wzBody')) return;
             const selectedStores = Array.isArray(wz.ctx.stores) ? wz.ctx.stores : [];
-            body.innerHTML = `${hintBox('בחר יום ואת החנויות החדשות של הקו. סמן את תיבת הסימון ליד כל חנות; אפשר לבחור כמה חנויות. הקו הקיים נשמר כדי שאפשר יהיה לבטל. ' + FORWARD_HINT)}
+            body.innerHTML = `${hintBox('בחר יום ואת החנויות החדשות של הקו. סמן את תיבת הסימון ליד כל חנות; אפשר לבחור כמה חנויות. עדיפות ברירת המחדל היא 2; לחץ על המספר כדי להחליף ל-1 או בחזרה. הקו הקיים נשמר כדי שאפשר יהיה לבטל. ' + FORWARD_HINT)}
                 <div class="form-grid">
                     <div class="field"><label>יום</label><select id="lDay"><option value="">בחר יום...</option>${dayOptions(wz.ctx.day || '')}</select></div>
                     <div class="field"><label>מספרי חנויות ושמות</label><div id="lStores" class="multi-list">${existingStoreOptions(storeOptions.stores || [], selectedStores)}</div></div>
                 </div>
                 ${wizardActions('<button id="lNext" class="wizard-next">אשר והמשך</button>')}`;
             if (!storeOptions.ok) wz.msg(storeOptions);
+            $('lStores').querySelectorAll('.line-priority-toggle').forEach(bindPriorityToggle);
             const validationError = () => {
                 if (!val('lDay')) return 'יש לבחור יום חלוקה.';
                 if (!storeOptions.ok) return storeOptions.message || 'לא ניתן לטעון את רשימת החנויות.';
@@ -1004,8 +1040,12 @@ function wizardLine(host) {
                 return '';
             };
             wz.forward(body, $('lNext'), () => validationError() === '', async () => {
-                const stores = [...$('lStores').querySelectorAll('input:checked')].map(input => input.value);
-                const r = await api('/api/admin/line/step1', 'POST', {day: val('lDay'), stores_numbers: stores});
+                const selected = [...$('lStores').querySelectorAll('input:checked')];
+                const stores = selected.map(input => input.value);
+                const priorities = selected.map(input => input.closest('.line-store-row')
+                    .querySelector('.line-priority-toggle').dataset.priority);
+                const r = await api('/api/admin/line/step1', 'POST', {
+                    day: val('lDay'), stores_numbers: stores, distribution_priorities: priorities});
                 if (!r.ok) return wz.msg(r);
                 wz.track(r);
                 wz.ctx.day = val('lDay');

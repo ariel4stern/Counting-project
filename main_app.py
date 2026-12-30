@@ -491,7 +491,12 @@ def run_allocation(rows):
 
     before = {d['driver_id'] for d in (get_available_drivers() or [])}
     if rows:
-        allocation_division_distribution_points(rows)
+        allocation_rows = [{**row,
+                            'cartoons_count': int(row.get('cartoons_count') or 0),
+                            'bags_count': int(row.get('bags_count') or 0),
+                            'note': row.get('note') or ''}
+                           for row in rows]
+        allocation_division_distribution_points(allocation_rows)
     after = {d['driver_id'] for d in (get_available_drivers() or [])}
     STATE['auto_unavailable'] = sorted(before - after)
 
@@ -625,8 +630,34 @@ def mobile_stores():
     if df is None or df.empty:
         return fail("אין חנויות לספירה היום. יש לבקש מהמנהל ללחוץ על 'רענון טבלאות בסיס' במסך הניהול.", **today_info())
     stores = sorted({num(x) for x in df['store_number']})
-    rows = [{'store_number': s, 'store_name': store_label(s)} for s in stores]
+    rows = []
+    for store_number in stores:
+        defaults = output_count_defaults(store_number)
+        rows.append({'store_number': store_number, 'store_name': store_label(store_number), **defaults})
     return ok('הטבלה נטענה.', stores=rows, **today_info())
+
+
+def output_count_defaults(store_number):
+    """Read view-only defaults from today's output tables, preferring the main table."""
+    def output_row(getter):
+        try:
+            response = getter(store_number)
+            row = response.get('data') if isinstance(response, dict) else None
+            return row if isinstance(row, dict) else None
+        except Exception:
+            return None
+
+    main_row = output_row(e_router.get_output_data_by_number)
+    has_main_values = main_row and any(
+        main_row.get(key) not in (None, '', 0) for key in ('cartoons_count', 'bags_count', 'note'))
+    row = main_row
+    if not has_main_values:
+        row = output_row(eb_router.get_output_data_two_by_number) or main_row
+    return {
+        'default_cartoons_count': row.get('cartoons_count') if row else None,
+        'default_bags_count': row.get('bags_count') if row else None,
+        'default_note': row.get('note') if row else None,
+    }
 
 
 @mobile.post('/confirm')
@@ -643,9 +674,9 @@ def mobile_confirm(body: dict | None = Body(default=None)):
     rows, seen = [], set()
     for r in raw_rows:
         store_number = to_int(r.get('store_number'), 'מספר חנות', minimum=1)
-        cartoons = to_int(r.get('cartoons_count'), f'קרטונים בחנות {store_number}', minimum=0)
-        bags = to_int(r.get('bags_count'), f'שקים בחנות {store_number}', minimum=0)
-        note = to_str(r.get('note'), 'הערה', required=False) or ''
+        cartoons = to_int(r.get('cartoons_count'), f'קרטונים בחנות {store_number}', required=False, minimum=0)
+        bags = to_int(r.get('bags_count'), f'שקים בחנות {store_number}', required=False, minimum=0)
+        note = to_str(r.get('note'), 'הערה', required=False)
         if store_number in seen:
             raise Fail(f'חנות {store_number} מופיעה פעמיים.')
         seen.add(store_number)
@@ -793,7 +824,11 @@ def admin_counting():
     data = ec_router.get_counting_data()['data']
     if not data:
         return fail('אין עדיין נתוני ספירה להיום.', rows=[], cartoons=0, bags=0, total=0)
-    rows = [{**r, 'store_number': num(r['store_number']), 'store_name': store_label(r['store_number'])} for r in data]
+    rows = []
+    for row in data:
+        store_number = num(row['store_number'])
+        rows.append({**row, 'store_number': store_number, 'store_name': store_label(store_number),
+                     **output_count_defaults(store_number)})
     cartoons = sum(int(r.get('cartoons_count') or 0) for r in rows)
     bags = sum(int(r.get('bags_count') or 0) for r in rows)
     return ok('טבלת הספירה היומית נטענה.', rows=rows, cartoons=cartoons, bags=bags, total=cartoons + bags)
@@ -997,13 +1032,19 @@ def db_delivery_day(body: dict | None = Body(default=None)):
     body = body or {}
     day = to_day(body.get('day'))
     store = to_int(body.get('store_number'), 'מספר חנות', minimum=1)
+    priority = to_int(body.get('priority_number'), 'עדיפות', required=False) or 2
+    if priority not in (1, 2):
+        raise Fail('עדיפות החנות חייבת להיות 1 או 2.')
     line = get_distribution_line(day)
     if line is None:
         raise Fail(f'היום {HE_DAYS[day]} לא נמצא בטבלת קווי החלוקה.')
     if store in line['stores_numbers']:
         raise Fail(f'חנות {store} כבר נמצאת בקו החלוקה של יום {HE_DAYS[day]}.')
+    priorities = line['priorities_numbers'][:len(line['stores_numbers'])]
+    priorities.extend([1] * (len(line['stores_numbers']) - len(priorities)))
+    priorities.append(priority)
     b_router.patch_existing_distribution_line(b_router.PatchDistributionLine(
-        day=day, stores_numbers=[*line['stores_numbers'], store]))
+        day=day, stores_numbers=[*line['stores_numbers'], store], distribution_priorities=priorities))
     return ok(f'חנות {store} נוספה לקו החלוקה של יום {HE_DAYS[day]}.',
               undo={'type': 'delivery_day', 'day': day, 'store_number': store})
 
@@ -1102,8 +1143,17 @@ def line_step1(body: dict | None = Body(default=None)):
     stores = to_list(body.get('stores_numbers'), 'מספרי חנויות', 'int')
     if len(set(stores)) != len(stores):
         raise Fail('יש מספרי חנויות שחוזרים יותר מפעם אחת.')
+    raw_priorities = body.get('distribution_priorities')
+    if raw_priorities is None:
+        priorities = [2] * len(stores)
+    elif not isinstance(raw_priorities, list):
+        raise Fail('יש להזין עדיפות 1 או 2 לכל חנות שנבחרה.')
+    else:
+        priorities = [to_int(value, 'עדיפות') for value in raw_priorities]
+    if len(priorities) != len(stores) or any(priority not in (1, 2) for priority in priorities):
+        raise Fail('יש לבחור עדיפות 1 או 2 לכל חנות שנבחרה.')
     previous = b_router.get_delivery(day)['data']
-    kwargs = {'day': day, 'stores_numbers': stores}
+    kwargs = {'day': day, 'stores_numbers': stores, 'distribution_priorities': priorities}
     if previous['distribution_areas']:
         kwargs['distribution_areas'] = previous['distribution_areas']      # keep the areas as they are
     b_router.patch_existing_distribution_line(b_router.PatchDistributionLine(**kwargs))
